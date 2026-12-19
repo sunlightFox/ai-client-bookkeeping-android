@@ -1,0 +1,8 @@
+{
+  "description": "A WeChat-style customer chat bookkeeping app where users create customers, send text or images in a chat, review auto-parsed bills, and view totals, statistics and settlements by business date.",
+  "entry": "client/dist/index.html",
+  "name": "AI 智能客户记账",
+  "platformVersion": 33,
+  "runtime": "typescript",
+  "slug": "ai-zhi-neng-ke-hu-ji-zhang"
+}

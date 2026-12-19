@@ -1,0 +1,1 @@
+ALTER TABLE bills ADD COLUMN uncertain_count INTEGER NOT NULL DEFAULT 0;
