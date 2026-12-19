@@ -10,6 +10,7 @@ import android.os.Bundle;
 import android.provider.MediaStore;
 import android.speech.*;
 import android.text.*;
+import android.text.style.*;
 import android.util.Base64;
 import android.view.*;
 import android.widget.*;
@@ -26,6 +27,11 @@ public class MainActivity extends Activity {
     boolean listSearchOpen=false, ledgerSearchOpen=false;
     String listQuery="", ledgerQuery="", chatDraft="", chatPanel="";
     boolean voiceMode=false;
+    String aiFrom=null, aiDraft=""; boolean aiBusy=false;
+    String chatRegion="hk", ledgerRegion="all"; // hk 香港 / mo 澳门；总账单过滤 all/hk/mo
+    List<String[]> aiMsgs=new ArrayList<>(); // {role, content}，仅本次打开期间保留
+    LinearLayout aiStreamBubble=null; ScrollView aiScroll=null; long aiLastRender=0;
+    String aiPendingImage=null; // AI 聊天待发送图片路径
     String cameraPath=null; int cameraReq=0;
     // avatar sheet temp state
     String tempAvatar=""; int tempAvatarColor=0xFF07C160;
@@ -35,14 +41,39 @@ public class MainActivity extends Activity {
     static final int GREEN=0xFF07C160, BUBBLE=0xFF95EC69, CHATBG=0xFFEDEDED, PAGEBG=0xFFF5F5F5,
         DARK=0xFF191919, GRAY=0xFF999999, GRAY2=0xFF888888, WEAK=0xFFBBBBBB, WEAK2=0xFFCCCCCC,
         LINE=0xFFE5E5E5, LINE2=0xFFF0F0F0, RED=0xFFFA5151, LIGHTRED=0xFFFFF1F1,
-        BLUEGRAY=0xFF576B95, ORANGE=0xFFFA9D3B, YELLOWBAR=0xFFFFF7E6, NAVBG=0xFFF7F7F7;
+        BLUEGRAY=0xFF576B95, ORANGE=0xFFFA9D3B, DARKGREEN=0xFF046C4E, LIGHTGREEN=0xFFE7F8EF, YELLOWBAR=0xFFFFF7E6, NAVBG=0xFFF7F7F7;
     static final int[] AVATAR_COLORS={0xFF07C160,0xFFFA9D3B,0xFF576B95,0xFFFA5151,0xFF10AEFF,0xFF6467F0,0xFFFF8F1F,0xFF07A8A0};
     int dp(float v){return (int)(v*getResources().getDisplayMetrics().density+0.5f);}
     int screenW(){return getResources().getDisplayMetrics().widthPixels;}
 
-    protected void onCreate(Bundle b){super.onCreate(b);store=new Store(this);showList("customer");}
+    protected void onCreate(Bundle b){super.onCreate(b);store=new Store(this);
+        chatRegion=store.settings().optString("lastRegion","hk");
+        if(!chatRegion.equals("mo"))chatRegion="hk";
+        showList("customer");}
+    String regionName(String region){
+        return "hk".equals(region)?"香港":"mo".equals(region)?"澳门":"未标记地区";
+    }
+    // 消息里明确写了地区就按写的来（写在后面的为准），没写用聊天里选的地区
+    String detectRegion(String text,String fallback){
+        if(text==null)return fallback;
+        int hk=Math.max(text.lastIndexOf("香港"),text.toLowerCase().lastIndexOf("hong kong"));
+        int mo=Math.max(Math.max(text.lastIndexOf("澳门"),text.lastIndexOf("澳門")),
+            text.toLowerCase().lastIndexOf("macau"));
+        if(hk<0&&mo<0)return fallback;
+        return mo>hk?"mo":"hk";
+    }
+    View regionTag(String region){
+        boolean hk="hk".equals(region),mo="mo".equals(region);
+        TextView t=tvb(hk?"香港":mo?"澳门":"未标记地区",12,
+            hk?BLUEGRAY:mo?0xFFD97C06:GRAY);
+        t.setBackground(round(hk?0xFFE8EEF5:mo?0xFFFFF3E0:0xFFF0F0F0,4));
+        t.setPadding(dp(8),dp(3),dp(8),dp(3));
+        return t;
+    }
     protected void onDestroy(){if(speech!=null){try{speech.destroy();}catch(Exception ignored){}}super.onDestroy();}
     public void onBackPressed(){
+        if(aiFrom!=null){String from=aiFrom;aiFrom=null;
+            if(from.equals("settings"))showSettings();else showLedger();return;}
         if(!chatPanel.isEmpty()){chatPanel="";if(chatContactId!=null)showChat(chatContactId);return;}
         if(chatContactId!=null){JSONObject c=store.contact(chatContactId);
             String t=c!=null?c.optString("type","customer"):"customer";chatContactId=null;showList(t);}
@@ -175,6 +206,15 @@ public class MainActivity extends Activity {
                 path.lineTo(cx+8*u,cy+12*u);path.lineTo(cx-8*u,cy+12*u);path.close();cv.drawPath(path,p);
                 path.reset();path.moveTo(cx+3*u,cy-12*u);path.lineTo(cx+3*u,cy-7*u);path.lineTo(cx+8*u,cy-7*u);cv.drawPath(path,p);
                 break;
+            case 15: { // AI sparkles
+                path.moveTo(cx-3*u,cy-12*u);path.lineTo(cx-0.5f*u,cy-5*u);path.lineTo(cx+6*u,cy-3*u);
+                path.lineTo(cx-0.5f*u,cy-1*u);path.lineTo(cx-3*u,cy+6*u);path.lineTo(cx-5.5f*u,cy-1*u);
+                path.lineTo(cx-12*u,cy-3*u);path.lineTo(cx-5.5f*u,cy-5*u);path.close();cv.drawPath(path,p);
+                path.reset();
+                path.moveTo(cx+7*u,cy+1*u);path.lineTo(cx+8.2f*u,cy+4.8f*u);path.lineTo(cx+12*u,cy+6*u);
+                path.lineTo(cx+8.2f*u,cy+7.2f*u);path.lineTo(cx+7*u,cy+11*u);path.lineTo(cx+5.8f*u,cy+7.2f*u);
+                path.lineTo(cx+2*u,cy+6*u);path.lineTo(cx+5.8f*u,cy+4.8f*u);path.close();cv.drawPath(path,p);
+                break;}
             case 14: // close
                 cv.drawLine(cx-7*u,cy-7*u,cx+7*u,cy+7*u,p);cv.drawLine(cx+7*u,cy-7*u,cx-7*u,cy+7*u,p);break;
             }
@@ -332,6 +372,9 @@ public class MainActivity extends Activity {
     }
     // centered title top bar (list / ledger / settings)
     LinearLayout titleBar(String title,String subtitle,int bg,boolean searchBtn,Runnable onSearch,Runnable onPlus){
+        return titleBar(title,subtitle,bg,searchBtn,onSearch,onPlus,null);
+    }
+    LinearLayout titleBar(String title,String subtitle,int bg,boolean searchBtn,Runnable onSearch,Runnable onPlus,Runnable onAi){
         LinearLayout bar=new LinearLayout(this);bar.setOrientation(LinearLayout.HORIZONTAL);
         bar.setGravity(Gravity.CENTER_VERTICAL);bar.setBackgroundColor(bg);
         bar.setPadding(dp(8),dp(6),dp(8),dp(6));
@@ -345,6 +388,7 @@ public class MainActivity extends Activity {
         LinearLayout right=row();right.setGravity(Gravity.END|Gravity.CENTER_VERTICAL);
         right.setLayoutParams(new LinearLayout.LayoutParams(dp(84),-1));
         if(searchBtn)right.addView(iconBtn(4,DARK,21,40,onSearch));
+        if(onAi!=null)right.addView(iconBtn(15,DARKGREEN,22,40,onAi));
         if(onPlus!=null)right.addView(iconBtn(5,DARK,21,40,onPlus));
         bar.addView(right);
         return bar;
@@ -732,6 +776,25 @@ public class MainActivity extends Activity {
     LinearLayout inputBar(String contactId){
         LinearLayout wrap=col();wrap.setBackgroundColor(NAVBG);
         wrap.addView(hline(0xFFDCDCDC,0));
+        // 本笔账的地区：香港 / 澳门，发送时标记到账单上（消息里写明地区则按写的）
+        LinearLayout regionRow=row();regionRow.setPadding(dp(12),dp(8),dp(12),0);
+        regionRow.addView(tv("本笔地区",13,GRAY2));
+        for(String[] rg:new String[][]{{"hk","香港"},{"mo","澳门"}}){
+            boolean sel=chatRegion.equals(rg[0]);
+            TextView pill=tvb(rg[1],14,sel?Color.WHITE:DARK);
+            pill.setGravity(Gravity.CENTER);
+            pill.setBackground(pressBg(sel?(rg[0].equals("hk")?BLUEGRAY:ORANGE):Color.WHITE,
+                sel?(rg[0].equals("hk")?BLUEGRAY:ORANGE):PAGEBG,14));
+            pill.setPadding(dp(20),dp(6),dp(20),dp(6));
+            LinearLayout.LayoutParams plp=new LinearLayout.LayoutParams(-2,-2);plp.leftMargin=dp(10);
+            pill.setOnClickListener(v->{chatRegion=rg[0];
+                try{store.settings().put("lastRegion",chatRegion);}catch(Exception ignored){}
+                store.save();showChat(contactId);});
+            regionRow.addView(pill,plp);
+        }
+        TextView regionHint=tv("消息里写香港/澳门也可",11,WEAK);
+        regionHint.setPadding(dp(10),0,0,0);regionRow.addView(regionHint);
+        wrap.addView(regionRow);
         LinearLayout in=row();in.setPadding(dp(8),dp(8),dp(8),dp(8));
         // voice / keyboard toggle
         FrameLayout voiceBtn=new FrameLayout(this);
@@ -960,7 +1023,8 @@ public class MainActivity extends Activity {
             m.put("text",text);m.put("image",imagePath==null?"":imagePath);m.put("ts",System.currentTimeMillis());
             store.messages().put(m);
             bill.put("id",Store.uid());bill.put("messageId",m.optString("id"));bill.put("contactId",contactId);
-            bill.put("date",store.date());bill.put("items",new JSONArray());bill.put("issues",new JSONArray());
+            bill.put("date",store.date());bill.put("region",detectRegion(text,chatRegion));
+            bill.put("items",new JSONArray());bill.put("issues",new JSONArray());
             bill.put("void",false);bill.put("recognizing",true);
             store.bills().put(bill);
         }catch(Exception ignored){}
@@ -986,11 +1050,16 @@ public class MainActivity extends Activity {
         if(store.products().length()==0)return "";
         StringBuilder sb=new StringBuilder();
         for(int i=0;i<store.products().length();i++){JSONObject p=store.products().optJSONObject(i);if(p==null)continue;
-            sb.append("- ").append(p.optString("name")).append(p.optString("kind").equals("package")?"（套餐":"（单个产品");
+            sb.append("- ").append(p.optString("name"));
+            String zodiacAlias="马羊猴鸡狗猪鼠牛虎兔龙蛇"; // A 从马开始
+            int zi=zodiacAlias.indexOf(p.optString("name"));
+            if(p.optString("kind").equals("package")&&p.optString("name").length()==1&&zi>=0)
+                sb.append("（别名").append((char)('A'+zi)).append("，用户写别名时product填生肖名）");
+            sb.append(p.optString("kind").equals("package")?"（套餐":"（单个产品");
             if(p.optString("kind").equals("package")){
                 JSONArray inc=p.optJSONArray("includes");List<String> names=new ArrayList<>();
                 if(inc!=null)for(int j=0;j<inc.length();j++){JSONObject ip=store.product(inc.optString(j));if(ip!=null)names.add(ip.optString("name"));}
-                sb.append("，包含：").append(String.join("、",names));
+                sb.append("，包含：").append(String.join("、",names)).append("，共").append(names.size()).append("个产品");
             }
             sb.append("）\n");
         }
@@ -1005,16 +1074,168 @@ public class MainActivity extends Activity {
     }
     void recognize(JSONObject bill,JSONObject m){
         if(m==null)return;
+        // 补充说明：原消息 + 全部补充一起再发给 AI 重新出账
+        StringBuilder text=new StringBuilder(m.optString("text"));
+        JSONArray supps=bill.optJSONArray("supplements");
+        if(supps!=null)for(int i=0;i<supps.length();i++)
+            text.append("\n补充说明：").append(supps.optString(i));
+        // 重新出账失败时恢复原账单，不让补充把原账弄丢
+        JSONArray oldItems=bill.optJSONArray("items");
+        String backup=(supps!=null&&supps.length()>0&&oldItems!=null&&oldItems.length()>0)
+            ?bill.toString():null;
         JSONObject st=store.settings();
         String base=st.optString("baseUrl"),key=st.optString("apiKey"),model=st.optString("model");
         if(model.isEmpty()||base.isEmpty()){
-            finishBill(bill,null,"还没有设置大模型，请到「设置 → 大模型」填写接口地址和模型名后点卡片重试。");return;
+            if(backup!=null)restoreBill(bill,backup,"还没有设置大模型，已保留原账单。");
+            else finishBill(bill,null,"还没有设置大模型，请到「设置 → 大模型」填写接口地址和模型名后点卡片重试。");
+            return;
         }
         String b64=m.optString("image").isEmpty()?"":imageB64(m.optString("image"));
-        Ai.recognize(base,key,model,m.optString("text"),b64,productsDesc(),store.date(),new Ai.Cb(){
+        Ai.recognize(base,key,model,text.toString(),b64,productsDesc(),store.date(),new Ai.Cb(){
             public void ok(JSONObject r){runOnUiThread(()->finishBill(bill,r,null));}
-            public void err(String msg){runOnUiThread(()->finishBill(bill,null,"识别失败："+msg+"。点重试再试一次。"));}
+            public void err(String msg){runOnUiThread(()->{
+                if(backup!=null)restoreBill(bill,backup,"补充重新识别失败，已保留原账单："+msg);
+                else finishBill(bill,null,"识别失败："+msg+"。点重试再试一次。");});}
         });
+    }
+    void restoreBill(JSONObject bill,String backupJson,String toastMsg){
+        try{
+            JSONObject old=new JSONObject(backupJson);
+            bill.put("items",old.optJSONArray("items"));
+            bill.put("issues",old.optJSONArray("issues"));
+            bill.put("recognizing",false);
+        }catch(Exception ignored){}
+        store.save();
+        if(chatContactId!=null&&chatContactId.equals(bill.optString("contactId")))
+            showChat(chatContactId);
+        toast(toastMsg);
+    }
+    // 对一张账单补充说明：原消息 + 补充说明再发一次给 AI 重新出账
+    void supplementBill(JSONObject bill){
+        JSONObject m=messageById(bill.optString("messageId"));
+        LinearLayout sheet=col();sheet.setBackground(roundTop(Color.WHITE,16));
+        sheet.setPadding(dp(20),dp(16),dp(20),dp(20));
+        Dialog[] holder=new Dialog[1];
+        TextView title=tvb("补充说明",17,DARK);title.setGravity(Gravity.CENTER);
+        sheet.addView(title);
+        TextView desc=tv("补充后会把原消息和补充说明一起再发给 AI，重新出一张账（原账单被新账替换，失败则保留原账）。",13,GRAY2);
+        desc.setPadding(0,dp(8),0,dp(10));sheet.addView(desc);
+        if(m!=null&&!m.optString("text").isEmpty()){
+            TextView orig=tv("原消息："+m.optString("text"),13,GRAY2);
+            orig.setBackground(round(PAGEBG,8));orig.setPadding(dp(10),dp(8),dp(10),dp(8));
+            sheet.addView(orig);
+        }
+        JSONArray supps=bill.optJSONArray("supplements");
+        if(supps!=null&&supps.length()>0){
+            StringBuilder sb=new StringBuilder();
+            for(int i=0;i<supps.length();i++){
+                if(i>0)sb.append("\n");
+                sb.append("已补充").append(i+1).append("：").append(supps.optString(i));
+            }
+            TextView prev=tv(sb.toString(),13,GRAY2);
+            prev.setBackground(round(0xFFFFF8E6,8));prev.setPadding(dp(10),dp(8),dp(10),dp(8));
+            LinearLayout.LayoutParams plp=new LinearLayout.LayoutParams(-1,-2);plp.topMargin=dp(8);
+            sheet.addView(prev,plp);
+        }
+        EditText et=new EditText(this);
+        et.setHint("如：刚才那个是澳门的；马的价格改成30；再加一个羊20");
+        et.setTextSize(15);et.setTextColor(DARK);et.setHintTextColor(WEAK);
+        et.setBackground(round(PAGEBG,8));et.setPadding(dp(12),dp(10),dp(12),dp(10));
+        et.setMinLines(3);et.setGravity(Gravity.TOP);
+        LinearLayout.LayoutParams elp=new LinearLayout.LayoutParams(-1,-2);elp.topMargin=dp(12);
+        sheet.addView(et,elp);
+        LinearLayout btns=row();
+        LinearLayout.LayoutParams blp=new LinearLayout.LayoutParams(-1,-2);blp.topMargin=dp(16);
+        TextView cancel=grayBtn("取消",DARK);
+        cancel.setOnClickListener(v->holder[0].dismiss());
+        btns.addView(cancel,new LinearLayout.LayoutParams(0,-2,1));
+        View sp=new View(this);sp.setLayoutParams(new LinearLayout.LayoutParams(dp(12),1));
+        btns.addView(sp);
+        TextView sure=tvb("重新出账",16,Color.WHITE);sure.setGravity(Gravity.CENTER);
+        sure.setBackground(pressBg(GREEN,0xFF06AD56,12));sure.setPadding(dp(16),dp(13),dp(16),dp(13));
+        sure.setOnClickListener(v->{
+            String supp=et.getText().toString().trim();
+            if(supp.isEmpty()){toast("先写补充说明");return;}
+            holder[0].dismiss();
+            try{
+                JSONArray arr=bill.optJSONArray("supplements");
+                if(arr==null){arr=new JSONArray();bill.put("supplements",arr);}
+                arr.put(supp);
+                // 补充里写明地区则按补充改地区
+                bill.put("region",detectRegion(supp,bill.optString("region")));
+                bill.put("recognizing",true);
+            }catch(Exception ignored){}
+            store.save();
+            chatContactId=bill.optString("contactId");
+            showChat(chatContactId);
+            recognize(bill,messageById(bill.optString("messageId")));
+        });
+        btns.addView(sure,new LinearLayout.LayoutParams(0,-2,1));
+        sheet.addView(btns,blp);
+        holder[0]=bottomSheet(sheet);
+        et.requestFocus();
+    }
+    // 套餐：报价是套餐内每个产品的单价，总价=单价×包含产品数量。
+    // 套餐内每个产品的价格在账单里快照保存，与单独记该产品的价格互不影响；
+    // 之后改/删产品设置也不影响已记账单的展开明细。
+    JSONObject makeBillItem(String name,int unitPrice,String problem)throws Exception{
+        JSONObject item=new JSONObject();item.put("name",name);item.put("problem",problem);
+        JSONObject prod=store.productByName(name);
+        if(prod!=null)item.put("productId",prod.optString("id"));
+        if(prod!=null&&prod.optString("kind").equals("package")){
+            JSONArray inc=prod.optJSONArray("includes");JSONArray snap=new JSONArray();
+            if(inc!=null)for(int j=0;j<inc.length();j++){JSONObject ip=store.product(inc.optString(j));
+                if(ip!=null){JSONObject o=new JSONObject();o.put("name",ip.optString("name"));
+                    o.put("productId",ip.optString("id"));o.put("amount",unitPrice);snap.put(o);}}
+            if(snap.length()>0){
+                item.put("kind","package");item.put("unitPrice",unitPrice);
+                item.put("count",snap.length());item.put("amount",unitPrice*snap.length());
+                item.put("includes",snap);return item;
+            }
+        }
+        item.put("amount",unitPrice);return item;
+    }
+    // 账单三列表格的「计算」列：套餐写 产品个数*单价（如 5*35），
+    // 独特产品写 单价*数量（如 35*-2），数量为 1 的写「—」不显示数量。
+    // 套餐涉及套餐内的独特产品时套餐行计算列写「—」，公式在展开的具体产品行里。
+    String itemCalcText(JSONObject it,String region){
+        if(it.has("unitPrice")){
+            int count=it.optInt("count",1);
+            if(store.showSpecialQty(it,region))return count+"*"+it.optInt("unitPrice")+"*"+store.specialQty();
+            if(store.involvesSpecial(it,region))return "—";
+            if(count>1)return count+"*"+it.optInt("unitPrice");
+            return "—";
+        }
+        if(store.showSpecialQty(it,region))return it.optInt("amount")+"*"+store.specialQty();
+        return "—";
+    }
+    LinearLayout billTableRow(String name,String calc,String amount,int color,
+            boolean bold,float size,boolean indent,int bg){
+        LinearLayout r=row();
+        r.setPadding(dp(indent?18:6),dp(5),dp(6),dp(5));
+        if(bg!=0)r.setBackground(round(bg,4));
+        TextView nm=bold?tvb(name,size,color):tv(name,size,color);
+        nm.setSingleLine(true);nm.setEllipsize(TextUtils.TruncateAt.END);
+        r.addView(nm,new LinearLayout.LayoutParams(0,-2,1));
+        TextView ca=tv(calc,size-1,color);ca.setGravity(Gravity.END);ca.setSingleLine(true);
+        r.addView(ca,new LinearLayout.LayoutParams(dp(82),-2));
+        TextView am=bold?tvb(amount,size,color):tv(amount,size,color);
+        am.setGravity(Gravity.END);am.setSingleLine(true);
+        r.addView(am,new LinearLayout.LayoutParams(dp(72),-2));
+        return r;
+    }
+    // 展开套餐里的具体产品（只在涉及独特产品时调用）
+    void addPackageSubRows(LinearLayout parent,JSONObject it,String region,int baseColor,float size,boolean allowGreen){
+        JSONArray snap=it.optJSONArray("includes");if(snap==null)return;
+        for(int x=0;x<snap.length();x++){JSONObject o=snap.optJSONObject(x);if(o==null)continue;
+            boolean affected=store.specialQty()!=1
+                &&(store.isSpecialItem(it,region)||store.isSpecialIncluded(o,region));
+            boolean green=affected&&allowGreen;
+            parent.addView(billTableRow(o.optString("name"),
+                affected?o.optInt("amount")+"*"+store.specialQty():"—",
+                "¥"+(o.optInt("amount")*(affected?store.specialQty():1)),
+                green?DARKGREEN:baseColor,false,size,true,green?LIGHTGREEN:0));
+        }
     }
     void finishBill(JSONObject bill,JSONObject r,String failReason){
         try{
@@ -1034,12 +1255,10 @@ public class MainActivity extends Activity {
                         if(amount!=null)is.put("amount",amount);
                         is.put("reason","「"+name+"」不在产品列表，未计入。点修改选择已有产品。");issues.put(is);continue;
                     }
-                    JSONObject item=new JSONObject();item.put("name",name);
-                    item.put("amount",amount==null?0:Math.abs(amount));
                     String problem="";
                     if(it.optBoolean("uncertain"))problem=it.optString("reason","识别不确定，请核对");
                     if(amount==null)problem=(problem.isEmpty()?"":problem+"；")+"缺金额，请点修改填写";
-                    item.put("problem",problem);items.put(item);
+                    items.put(makeBillItem(name,amount==null?0:Math.abs(amount),problem));
                 }
                 JSONArray rs=r.optJSONArray("issues");
                 if(rs!=null)for(int i=0;i<rs.length();i++){JSONObject is=rs.optJSONObject(i);if(is==null)continue;
@@ -1066,8 +1285,12 @@ public class MainActivity extends Activity {
         LinearLayout card=col();
         card.setBackground(round(isVoid?0xFFF0F0F0:Color.WHITE,8));
         card.setPadding(dp(14),dp(12),dp(14),dp(12));card.setElevation(dp(1));
-        int cardW=Math.min(dp(260),screenW()-dp(12+40+10+50));
+        int cardW=Math.min(dp(310),screenW()-dp(12+40+10+24));
         LinearLayout.LayoutParams clp=new LinearLayout.LayoutParams(cardW,-2);clp.leftMargin=dp(10);
+        String region=bill.optString("region");
+        LinearLayout tagRow=row();tagRow.setPadding(dp(6),0,0,dp(6));
+        tagRow.addView(regionTag(region));
+        card.addView(tagRow);
         if(bill.optBoolean("recognizing")){
             LinearLayout r=row();
             ProgressBar pb=new ProgressBar(this);
@@ -1078,24 +1301,25 @@ public class MainActivity extends Activity {
             card.addView(r);
         }else{
             JSONArray items=bill.optJSONArray("items");
+            if(items!=null&&items.length()>0)
+                card.addView(billTableRow("产品","计算","金额",GRAY,false,12,false,0));
             if(items!=null)for(int i=0;i<items.length();i++){JSONObject it=items.optJSONObject(i);if(it==null)continue;
                 boolean problem=!it.optString("problem").isEmpty();
-                LinearLayout r=row();r.setPadding(dp(6),dp(5),dp(6),dp(5));
-                if(problem&&!isVoid)r.setBackground(round(LIGHTRED,4));
-                int colr=isVoid?GRAY:(problem?RED:DARK);
-                TextView nm=tv(it.optString("name"),15,colr);nm.setSingleLine(true);
-                nm.setEllipsize(TextUtils.TruncateAt.END);
-                r.addView(nm,new LinearLayout.LayoutParams(0,-2,1));
-                r.addView(tv("¥"+it.optInt("amount"),15,colr));
-                card.addView(r);
+                boolean special=!isVoid&&!problem&&store.showSpecialQty(it,region);
+                int colr=isVoid?GRAY:(problem?RED:(special?DARKGREEN:DARK));
+                int bg=(problem&&!isVoid)?LIGHTRED:(special?LIGHTGREEN:0);
+                boolean pkg=it.has("unitPrice");
+                card.addView(billTableRow(it.optString("name"),itemCalcText(it,region),
+                    "¥"+store.effectiveAmount(it,region),colr,pkg,15,false,bg));
+                // 涉及该地区独特产品才展开套餐里的具体产品
+                if(store.involvesSpecial(it,region))
+                    addPackageSubRows(card,it,region,isVoid?GRAY:(problem?RED:GRAY2),14,!isVoid&&!problem);
             }
             LinearLayout.LayoutParams dlp=new LinearLayout.LayoutParams(-1,Math.max(1,dp(0.6f)));
             dlp.topMargin=dp(6);dlp.leftMargin=dp(6);dlp.rightMargin=dp(6);
             View div=new View(this);div.setBackgroundColor(LINE2);div.setLayoutParams(dlp);card.addView(div);
-            LinearLayout tr=row();tr.setPadding(dp(6),dp(8),dp(6),dp(2));
-            tr.addView(tvb("总数",14,isVoid?GRAY:DARK),new LinearLayout.LayoutParams(0,-2,1));
-            tr.addView(tvb("¥"+Store.billTotal(bill),15,isVoid?GRAY:DARK));
-            card.addView(tr);
+            card.addView(billTableRow("总数","","¥"+store.billTotal(bill),
+                isVoid?GRAY:DARK,true,15,false,0));
             if(isVoid){
                 TextView vd=tv("已作废",11,GRAY);vd.setBackground(round(0xFFE4E4E4,4));
                 vd.setPadding(dp(6),dp(2),dp(6),dp(2));
@@ -1111,6 +1335,10 @@ public class MainActivity extends Activity {
                     if(is.optBoolean("retry"))hasRetry=true;
                     TextView p=tv(is.optString("reason"),12,RED);
                     p.setPadding(dp(6),dp(4),dp(6),0);card.addView(p);}
+                JSONArray supps=bill.optJSONArray("supplements");
+                if(supps!=null)for(int i=0;i<supps.length();i++){
+                    TextView p=tv("补充："+supps.optString(i),12,0xFFD97C06);
+                    p.setPadding(dp(6),dp(4),dp(6),0);card.addView(p);}
                 LinearLayout ops=row();ops.setGravity(Gravity.END);
                 ops.setPadding(0,dp(6),0,0);
                 if(hasRetry){
@@ -1121,6 +1349,9 @@ public class MainActivity extends Activity {
                             store.save();showChat(chatContactId);recognize(bill,m);}});
                     ops.addView(retry);
                 }
+                TextView suppBtn=tv("补充",12,GREEN);suppBtn.setPadding(dp(10),dp(4),dp(2),dp(4));
+                suppBtn.setOnClickListener(v->supplementBill(bill));
+                ops.addView(suppBtn);
                 TextView edit=tv("修改",12,GRAY);edit.setPadding(dp(10),dp(4),dp(2),dp(4));
                 edit.setOnClickListener(v->editBill(bill.optString("id")));
                 ops.addView(edit);
@@ -1191,15 +1422,45 @@ public class MainActivity extends Activity {
         close.setOnClickListener(v->holder[0].dismiss());
         head.addView(close);sheet.addView(head);
         LinearLayout body=col();body.setPadding(0,dp(10),0,0);
+        String[] editRegion={bill.optString("region")};
+        Runnable[] updRef=new Runnable[1];
+        LinearLayout regionRow=row();regionRow.setPadding(dp(8),dp(2),dp(8),dp(10));
+        regionRow.addView(tv("地区",15,DARK));
+        TextView[] regionPills=new TextView[2];
+        String[][] regionOpts={{"hk","香港"},{"mo","澳门"}};
+        Runnable paintRegion=()->{
+            for(int i=0;i<2;i++){boolean sel=editRegion[0].equals(regionOpts[i][0]);
+                regionPills[i].setTextColor(sel?Color.WHITE:DARK);
+                regionPills[i].setBackground(round(sel?(i==0?BLUEGRAY:ORANGE):PAGEBG,14));}
+        };
+        for(int i=0;i<2;i++){final int idx=i;
+            TextView pill=tvb(regionOpts[i][1],14,DARK);pill.setGravity(Gravity.CENTER);
+            pill.setPadding(dp(22),dp(7),dp(22),dp(7));
+            LinearLayout.LayoutParams plp=new LinearLayout.LayoutParams(-2,-2);plp.leftMargin=dp(10);
+            pill.setOnClickListener(v->{editRegion[0]=regionOpts[idx][0];paintRegion.run();
+                if(updRef[0]!=null)updRef[0].run();});
+            regionPills[i]=pill;regionRow.addView(pill,plp);
+        }
+        paintRegion.run();
+        if(editRegion[0].isEmpty()){
+            TextView un=tv("未标记，点选补上",12,RED);un.setPadding(dp(10),0,0,0);regionRow.addView(un);}
+        body.addView(regionRow);
         List<JSONObject> itemRefs=new ArrayList<>();List<EditText> priceInputs=new ArrayList<>();
         JSONArray items=bill.optJSONArray("items");
         if(items!=null)for(int i=0;i<items.length();i++){JSONObject it=items.optJSONObject(i);if(it==null)continue;
             boolean problem=!it.optString("problem").isEmpty();
+            boolean special=!problem&&store.involvesSpecial(it,editRegion[0]);
             LinearLayout r=row();r.setPadding(dp(8),dp(7),dp(8),dp(7));
             if(problem)r.setBackground(round(LIGHTRED,6));
-            r.addView(tv(it.optString("name"),15,problem?RED:DARK),new LinearLayout.LayoutParams(0,-2,1));
-            r.addView(tv("¥",15,problem?RED:DARK));
-            EditText price=priceInput(String.valueOf(it.optInt("amount")),problem);
+            else if(special)r.setBackground(round(LIGHTGREEN,6));
+            String editLabel=it.optString("name")
+                +(it.has("unitPrice")&&it.optInt("count",1)>1?"（套餐×"+it.optInt("count")+"）":"")
+                +(special?(store.showSpecialQty(it,editRegion[0])?"（独特×":"（含独特×")+store.specialQty()+"）":"");
+            int editColr=problem?RED:(special?DARKGREEN:DARK);
+            r.addView(tv(editLabel,15,editColr),new LinearLayout.LayoutParams(0,-2,1));
+            r.addView(tv("¥",15,editColr));
+            EditText price=priceInput(String.valueOf(
+                it.has("unitPrice")?it.optInt("unitPrice"):it.optInt("amount")),problem);
             r.addView(price);itemRefs.add(it);priceInputs.add(price);
             if(problem){
                 TextView del=tv("删除该条",13,RED);del.setPadding(dp(10),dp(6),dp(2),dp(6));
@@ -1263,11 +1524,13 @@ public class MainActivity extends Activity {
         sv.setLayoutParams(new LinearLayout.LayoutParams(-1,Math.min(dp(420),
             (int)(getResources().getDisplayMetrics().heightPixels*0.55f))));
         sheet.addView(sv);
-        TextView totalTv=tvb("总数 ¥"+Store.billTotal(bill),15,DARK);
-        Runnable updTotal=()->{int t=0;for(EditText e:priceInputs){
-            String v=e.getText().toString().trim();
-            try{t+=v.isEmpty()?0:Math.abs(Integer.parseInt(v));}catch(Exception ignored){}}
+        TextView totalTv=tvb("总数 ¥"+store.billTotal(bill),15,DARK);
+        Runnable updTotal=()->{int t=0;for(int i=0;i<priceInputs.size();i++){
+            String v=priceInputs.get(i).getText().toString().trim();
+            int mult=store.editMultiplier(itemRefs.get(i),editRegion[0]);
+            try{t+=(v.isEmpty()?0:Math.abs(Integer.parseInt(v)))*mult;}catch(Exception ignored){}}
             totalTv.setText("总数 ¥"+t);};
+        updRef[0]=updTotal;
         for(EditText e:priceInputs)e.addTextChangedListener(new TextWatcher(){
             public void afterTextChanged(Editable s2){updTotal.run();}
             public void beforeTextChanged(CharSequence s2,int a,int b,int c){}
@@ -1283,8 +1546,15 @@ public class MainActivity extends Activity {
             try{
                 for(int i=0;i<itemRefs.size();i++){
                     String s=priceInputs.get(i).getText().toString().trim();
-                    int amt=s.isEmpty()?0:Integer.parseInt(s);
-                    itemRefs.get(i).put("amount",Math.abs(amt));
+                    int amt=Math.abs(s.isEmpty()?0:Integer.parseInt(s));
+                    JSONObject ref=itemRefs.get(i);
+                    if(ref.has("unitPrice")){
+                        ref.put("unitPrice",amt);
+                        ref.put("amount",amt*ref.optInt("count",1));
+                        JSONArray snap=ref.optJSONArray("includes");
+                        if(snap!=null)for(int j=0;j<snap.length();j++){
+                            JSONObject o=snap.optJSONObject(j);if(o!=null)o.put("amount",amt);}
+                    }else ref.put("amount",amt);
                     if(!s.isEmpty())itemRefs.get(i).put("problem","");
                 }
                 JSONArray newIssues=new JSONArray();
@@ -1301,9 +1571,8 @@ public class MainActivity extends Activity {
                     }
                     String ps=issuePrices.get(i).getText().toString().trim();
                     if(!chosen.isEmpty()&&!ps.isEmpty()){
-                        JSONObject item=new JSONObject();item.put("name",chosen);
-                        item.put("amount",Math.abs(Integer.parseInt(ps)));item.put("problem","");
-                        bill.optJSONArray("items").put(item);
+                        bill.optJSONArray("items").put(
+                            makeBillItem(chosen,Math.abs(Integer.parseInt(ps)),""));
                     }else newIssues.put(issueRefs.get(i));
                 }
                 if(addRow.getVisibility()==View.VISIBLE){
@@ -1312,12 +1581,12 @@ public class MainActivity extends Activity {
                         :(addName[0]==null?"":addName[0].getText().toString().trim());
                     String ps=addPrice[0].getText().toString().trim();
                     if(!chosen.isEmpty()&&!ps.isEmpty()){
-                        JSONObject item=new JSONObject();item.put("name",chosen);
-                        item.put("amount",Math.abs(Integer.parseInt(ps)));item.put("problem","");
-                        bill.optJSONArray("items").put(item);
+                        bill.optJSONArray("items").put(
+                            makeBillItem(chosen,Math.abs(Integer.parseInt(ps)),""));
                     }
                 }
                 bill.put("issues",newIssues);
+                if(!editRegion[0].isEmpty())bill.put("region",editRegion[0]);
             }catch(Exception e){toast("价格只能填整数");return;}
             store.save();holder[0].dismiss();toast("已保存");
             if(chatContactId!=null)showChat(chatContactId);
@@ -1468,6 +1737,19 @@ public class MainActivity extends Activity {
                     while((n=in.read(buf))>0)out.write(buf,0,n);in.close();out.close();
                     showImagePreview(chatContactId,dst.getAbsolutePath());
                 }else toast("拍照失败");
+            }else if(req==1006&&data!=null&&data.getData()!=null){ // AI chat album
+                String path=copyUriToFile(data.getData());
+                if(path!=null){aiPendingImage=path;if(aiFrom!=null)showAiChat(aiFrom);}
+                else toast("图片读取失败");
+            }else if(req==1007){ // AI chat camera
+                if(cameraPath!=null&&new File(cameraPath).length()>0){
+                    File dst=new File(getFilesDir(),"img_"+System.currentTimeMillis()+".jpg");
+                    InputStream in=new FileInputStream(cameraPath);
+                    FileOutputStream out=new FileOutputStream(dst);byte[] buf=new byte[8192];int n;
+                    while((n=in.read(buf))>0)out.write(buf,0,n);in.close();out.close();
+                    aiPendingImage=dst.getAbsolutePath();
+                    if(aiFrom!=null)showAiChat(aiFrom);
+                }else toast("拍照失败");
             }else if(req==1003&&data!=null&&data.getData()!=null&&chatContactId!=null){ // file
                 Uri uri=data.getData();
                 String mime=getContentResolver().getType(uri);
@@ -1522,8 +1804,22 @@ public class MainActivity extends Activity {
         tab="ledger";chatContactId=null;chatPanel="";
         LinearLayout root=col();root.setBackgroundColor(PAGEBG);
         root.addView(titleBar("总账单",null,PAGEBG,true,
-            ()->{ledgerSearchOpen=!ledgerSearchOpen;showLedger();},null));
+            ()->{ledgerSearchOpen=!ledgerSearchOpen;showLedger();},null,
+            ()->showAiChat("ledger")));
         LinearLayout body=col();body.setPadding(dp(12),dp(4),dp(12),dp(16));
+        // 地区过滤：全部 / 香港 / 澳门
+        LinearLayout filterRow=row();filterRow.setPadding(dp(2),dp(8),dp(2),dp(2));
+        for(String[] fo:new String[][]{{"all","全部"},{"hk","香港"},{"mo","澳门"}}){
+            boolean sel=ledgerRegion.equals(fo[0]);
+            int selColor=fo[0].equals("hk")?BLUEGRAY:fo[0].equals("mo")?ORANGE:GREEN;
+            TextView pill=tvb(fo[1],14,sel?Color.WHITE:DARK);pill.setGravity(Gravity.CENTER);
+            pill.setBackground(pressBg(sel?selColor:Color.WHITE,sel?selColor:PAGEBG,16));
+            pill.setPadding(dp(22),dp(8),dp(22),dp(8));pill.setElevation(dp(1));
+            LinearLayout.LayoutParams flp=new LinearLayout.LayoutParams(-2,-2);flp.rightMargin=dp(10);
+            pill.setOnClickListener(v->{ledgerRegion=fo[0];showLedger();});
+            filterRow.addView(pill,flp);
+        }
+        body.addView(filterRow);
         int probs=dayProblems(store.date());
         if(probs>0){TextView p=tv("有 "+probs+" 处待核对，点联系人进聊天修改",12,RED);
             p.setGravity(Gravity.CENTER);p.setPadding(0,dp(10),0,0);body.addView(p);}
@@ -1580,9 +1876,10 @@ public class MainActivity extends Activity {
             List<JSONObject> dayBills=new ArrayList<>();
             for(int j=0;j<store.bills().length();j++){JSONObject b=store.bills().optJSONObject(j);
                 if(b!=null&&b.optString("contactId").equals(cid)&&b.optString("date").equals(store.date())
-                    &&!b.optBoolean("void"))dayBills.add(b);}
+                    &&!b.optBoolean("void")
+                    &&(ledgerRegion.equals("all")||ledgerRegion.equals(b.optString("region"))))dayBills.add(b);}
             if(dayBills.isEmpty())continue;
-            any=true;int sub=0;for(JSONObject b:dayBills)sub+=Store.billTotal(b);total+=sub;
+            any=true;int sub=0;for(JSONObject b:dayBills)sub+=store.billTotal(b);total+=sub;
             LinearLayout card=col();card.setBackground(round(Color.WHITE,12));card.setElevation(dp(1));
             LinearLayout.LayoutParams clp=new LinearLayout.LayoutParams(-1,-2);clp.bottomMargin=dp(10);
             LinearLayout r=row();r.setPadding(dp(14),dp(12),dp(14),dp(12));
@@ -1606,25 +1903,24 @@ public class MainActivity extends Activity {
                     JSONArray items=b.optJSONArray("items");
                     if(items!=null)for(int k=0;k<items.length();k++){JSONObject it=items.optJSONObject(k);if(it==null)continue;
                         boolean problem=!it.optString("problem").isEmpty();
-                        JSONObject prod=store.productByName(it.optString("name"));
-                        boolean isPkg=prod!=null&&prod.optString("kind").equals("package")
-                            &&prod.optJSONArray("includes")!=null&&prod.optJSONArray("includes").length()>0;
+                        JSONArray snap=it.optJSONArray("includes");
+                        // 涉及独特产品才可展开套餐明细，不涉及的一行带公式
+                        String region=b.optString("region");
+                        boolean canExpand=store.involvesSpecial(it,region)&&snap!=null&&snap.length()>0;
                         String key=b.optString("id")+":"+k;
-                        LinearLayout ir=row();ir.setPadding(dp(6),dp(5),dp(6),dp(5));
-                        if(problem)ir.setBackground(round(LIGHTRED,4));
-                        ir.addView(tv(it.optString("name")+(isPkg?(expandedPkgs.contains(key)?" ▾":" ▸"):""),
-                            14,problem?RED:DARK),new LinearLayout.LayoutParams(0,-2,1));
-                        ir.addView(tv("¥"+it.optInt("amount"),14,problem?RED:DARK));
-                        if(isPkg)ir.setOnClickListener(v->{if(expandedPkgs.contains(key))expandedPkgs.remove(key);
+                        boolean special=!problem&&store.showSpecialQty(it,region);
+                        int rowColr=problem?RED:(special?DARKGREEN:DARK);
+                        int rowBg=problem?LIGHTRED:(special?LIGHTGREEN:0);
+                        LinearLayout ir=billTableRow(
+                            (ledgerRegion.equals("all")?"["+regionName(region)+"] ":"")
+                            +it.optString("name")+(canExpand?(expandedPkgs.contains(key)?" ▾":" ▸"):""),
+                            itemCalcText(it,region),"¥"+store.effectiveAmount(it,region),
+                            rowColr,it.has("unitPrice"),14,false,rowBg);
+                        if(canExpand)ir.setOnClickListener(v->{if(expandedPkgs.contains(key))expandedPkgs.remove(key);
                             else expandedPkgs.add(key);refreshLedgerSections();});
                         detail.addView(ir);
-                        if(isPkg&&expandedPkgs.contains(key)){
-                            List<String> names=new ArrayList<>();JSONArray inc=prod.optJSONArray("includes");
-                            for(int x=0;x<inc.length();x++){JSONObject ip=store.product(inc.optString(x));
-                                if(ip!=null)names.add(ip.optString("name"));}
-                            TextView incTv=tv("包含："+String.join("、",names),12,GRAY);
-                            incTv.setPadding(dp(12),dp(2),dp(6),dp(6));detail.addView(incTv);
-                        }
+                        if(canExpand&&expandedPkgs.contains(key))
+                            addPackageSubRows(detail,it,region,problem?RED:GRAY,13,!problem);
                     }
                     JSONArray issues=b.optJSONArray("issues");
                     if(issues!=null)for(int k=0;k<issues.length();k++){JSONObject is=issues.optJSONObject(k);if(is==null)continue;
@@ -1666,6 +1962,93 @@ public class MainActivity extends Activity {
         LinearLayout g=col();g.setBackground(round(Color.WHITE,12));g.setElevation(dp(1));
         g.setClipToOutline(true);roundClip(g,12);return g;
     }
+
+    // 独特产品分地区：香港、澳门各选一个，数量共用一个（可负数，默认 1）。
+    // 共 3 个设置，改完立即生效，各地区账单按本地区独特产品动态重算。
+    LinearLayout specialSettingsCard(){
+        LinearLayout card=groupCard();card.setPadding(dp(16),dp(14),dp(16),dp(16));
+        card.addView(tvb("独特产品与数量",15,DARK));
+        TextView desc=tv("香港、澳门各选一个独特产品，数量共用一个（可负数，默认 1）。"
+            +"只有账单地区对应的独特产品按数量乘算，深绿色标记并写公式，如 ¥35*-2=¥-70；"
+            +"数量为 1 时不显示数量。改完所有账单立即重算。",13,GRAY2);
+        desc.setPadding(0,dp(6),0,dp(12));card.addView(desc);
+        List<String> names=new ArrayList<>();List<String> ids=new ArrayList<>();
+        names.add("无（不设置）");ids.add("");
+        for(int i=0;i<store.products().length();i++){JSONObject pr=store.products().optJSONObject(i);
+            if(pr==null)continue;
+            names.add(pr.optString("name")+(pr.optString("kind").equals("package")?"（套餐）":""));
+            ids.add(pr.optString("id"));}
+        TextView preview=tv("",13,DARKGREEN);preview.setPadding(0,dp(12),0,0);
+        Runnable updatePreview=()->{
+            JSONObject hk=store.product(store.specialProductId("hk"));
+            JSONObject mo=store.product(store.specialProductId("mo"));
+            if(store.specialQty()==1)
+                preview.setText("数量 1：香港「"+(hk==null?"无":hk.optString("name"))+"」、澳门「"
+                    +(mo==null?"无":mo.optString("name"))+"」都和普通产品一样，不显示数量。");
+            else preview.setText("数量 "+store.specialQty()+"：香港账里「"
+                +(hk==null?"无":hk.optString("name"))+"」、澳门账里「"+(mo==null?"无":mo.optString("name"))
+                +"」按数量乘算，如 ¥35*"+store.specialQty()+"=¥"+(35*store.specialQty())+"，所有账单已重算。");
+        };
+        for(String[] cfg:new String[][]{{"香港独特产品","specialProductIdHk","hk"},
+                {"澳门独特产品","specialProductIdMo","mo"}}){
+            LinearLayout prodRow=row();prodRow.setPadding(0,dp(4),0,dp(4));
+            prodRow.addView(tv(cfg[0],15,DARK),new LinearLayout.LayoutParams(dp(104),-2));
+            Spinner sp=new Spinner(this);
+            sp.setAdapter(new ArrayAdapter<>(this,android.R.layout.simple_spinner_dropdown_item,names));
+            int sel=ids.indexOf(store.specialProductId(cfg[2]));sp.setSelection(sel<0?0:sel);
+            prodRow.addView(sp,new LinearLayout.LayoutParams(0,-2,1));
+            card.addView(prodRow);
+            boolean[] init={true};
+            sp.setOnItemSelectedListener(new AdapterView.OnItemSelectedListener(){
+                public void onItemSelected(AdapterView<?> parent,View v,int pos,long id){
+                    if(init[0]){init[0]=false;return;}
+                    try{store.settings().put(cfg[1],ids.get(pos));}catch(Exception ignored){}
+                    store.save();updatePreview.run();
+                }
+                public void onNothingSelected(AdapterView<?> parent){}
+            });
+        }
+        LinearLayout qtyRow=row();qtyRow.setPadding(0,dp(12),0,0);
+        qtyRow.addView(tv("数量",15,DARK),new LinearLayout.LayoutParams(dp(104),-2));
+        TextView minus=tvb("−",18,DARK);minus.setGravity(Gravity.CENTER);
+        minus.setBackground(pressBg(0xFFF0F0F0,0xFFE4E4E4,8));
+        minus.setLayoutParams(new LinearLayout.LayoutParams(dp(44),dp(44)));
+        qtyRow.addView(minus);
+        EditText qty=input("1");qty.setText(String.valueOf(store.specialQty()));
+        qty.setGravity(Gravity.CENTER);qty.setTextSize(16);
+        qty.setInputType(InputType.TYPE_CLASS_NUMBER|InputType.TYPE_NUMBER_FLAG_SIGNED);
+        LinearLayout.LayoutParams qlp=new LinearLayout.LayoutParams(dp(84),dp(44));
+        qlp.leftMargin=dp(8);qlp.rightMargin=dp(8);qty.setLayoutParams(qlp);
+        qtyRow.addView(qty);
+        TextView plus=tvb("＋",18,DARK);plus.setGravity(Gravity.CENTER);
+        plus.setBackground(pressBg(0xFFF0F0F0,0xFFE4E4E4,8));
+        plus.setLayoutParams(new LinearLayout.LayoutParams(dp(44),dp(44)));
+        qtyRow.addView(plus);
+        TextView qtyHint=tv("默认 1，可负数",12,WEAK);qtyHint.setPadding(dp(10),0,0,0);
+        qtyRow.addView(qtyHint);
+        card.addView(qtyRow);
+        card.addView(preview);
+        updatePreview.run();
+        qty.addTextChangedListener(new TextWatcher(){
+            public void afterTextChanged(Editable e){
+                String t=e.toString().trim();
+                if(t.isEmpty()||t.equals("-"))return;
+                try{int q=Integer.parseInt(t);
+                    if(q!=store.specialQty()){
+                        store.settings().put("specialQty",q);store.save();}
+                    updatePreview.run();
+                }catch(Exception ignored){}
+            }
+            public void beforeTextChanged(CharSequence c,int a,int b,int n){}
+            public void onTextChanged(CharSequence c,int a,int b,int n){}
+        });
+        qty.setOnFocusChangeListener((v,has)->{
+            if(!has){String t=qty.getText().toString().trim();
+                if(t.isEmpty()||t.equals("-"))qty.setText(String.valueOf(store.specialQty()));}});
+        minus.setOnClickListener(v->qty.setText(String.valueOf(store.specialQty()-1)));
+        plus.setOnClickListener(v->qty.setText(String.valueOf(store.specialQty()+1)));
+        return card;
+    }
     void showSettings(){
         tab="settings";chatContactId=null;chatPanel="";
         LinearLayout root=col();root.setBackgroundColor(PAGEBG);
@@ -1677,7 +2060,12 @@ public class MainActivity extends Activity {
         group1.addView(settingRow(3,"大模型",modelDesc,DARK,this::showModelSettings));
         group1.addView(hline(LINE2,48));
         group1.addView(settingRow(1,"产品设置",store.products().length()+" 个",DARK,this::showProducts));
+        group1.addView(hline(LINE2,48));
+        group1.addView(settingRow(15,"AI 聊天","对账 · 分析",DARK,()->showAiChat("settings")));
         body.addView(group1);
+        LinearLayout specialCard=specialSettingsCard();
+        LinearLayout.LayoutParams sclp=new LinearLayout.LayoutParams(-1,-2);sclp.topMargin=dp(18);
+        body.addView(specialCard,sclp);
         TextView dateH=tv("当前记账日期",13,GRAY);
         LinearLayout.LayoutParams dhlp=new LinearLayout.LayoutParams(-1,-2);
         dhlp.topMargin=dp(18);dhlp.bottomMargin=dp(8);dhlp.leftMargin=dp(4);
@@ -1714,7 +2102,7 @@ public class MainActivity extends Activity {
         JSONObject st=store.settings();
         LinearLayout card=groupCard();card.setPadding(dp(16),dp(14),dp(16),dp(16));
         card.addView(tv("接口地址（Base URL）",13,0xFF666666));
-        EditText base=input("https://api.openai.com/v1");base.setText(st.optString("baseUrl"));
+        EditText base=input("https://api.deepseek.com/chat/completions");base.setText(st.optString("baseUrl"));
         LinearLayout.LayoutParams blp=new LinearLayout.LayoutParams(-1,-2);blp.topMargin=dp(6);blp.bottomMargin=dp(14);
         card.addView(base,blp);
         card.addView(tv("API Key",13,0xFF666666));
@@ -1723,7 +2111,7 @@ public class MainActivity extends Activity {
         LinearLayout.LayoutParams klp=new LinearLayout.LayoutParams(-1,-2);klp.topMargin=dp(6);klp.bottomMargin=dp(14);
         card.addView(key,klp);
         card.addView(tv("模型名称",13,0xFF666666));
-        EditText model=input("如 gpt-4o-mini");model.setText(st.optString("model"));
+        EditText model=input("如 deepseek-flash");model.setText(st.optString("model"));
         LinearLayout.LayoutParams mlp=new LinearLayout.LayoutParams(-1,-2);mlp.topMargin=dp(6);
         card.addView(model,mlp);
         body.addView(card);
@@ -1762,13 +2150,548 @@ public class MainActivity extends Activity {
         body.addView(example,elp);
         root.addView(scroll(body));show(root);
     }
+
+    // ---------- AI chat (reconcile / analyze) ----------
+    // 把一条账目展开成具体产品行：{产品, 单价, 数量, 金额, 来源套餐}
+    // 套餐按内含产品逐个展开，独特产品数量只乘对上的那个。
+    List<String[]> expandItemLines(JSONObject it,String region){
+        List<String[]> lines=new ArrayList<>();
+        JSONArray snap=it.optJSONArray("includes");
+        if(snap!=null&&snap.length()>0){
+            for(int i=0;i<snap.length();i++){JSONObject o=snap.optJSONObject(i);if(o==null)continue;
+                boolean affected=store.specialQty()!=1
+                    &&(store.isSpecialItem(it,region)||store.isSpecialIncluded(o,region));
+                int qty=affected?store.specialQty():1;
+                lines.add(new String[]{o.optString("name"),String.valueOf(o.optInt("amount")),
+                    String.valueOf(qty),String.valueOf(o.optInt("amount")*qty),it.optString("name")});
+            }
+        }else{
+            int qty=store.showSpecialQty(it,region)?store.specialQty():1;
+            lines.add(new String[]{it.optString("name"),String.valueOf(it.optInt("amount")),
+                String.valueOf(qty),String.valueOf(it.optInt("amount")*qty),""});
+        }
+        return lines;
+    }
+    // 程序先算好汇总与差异再喂给大模型，避免模型自己算错数；香港、澳门分开算
+String ledgerDataText(){
+String date=store.date();
+Map<String,int[]> agg=new LinkedHashMap<>(); // 地区|产品|单价 -> 客户数量,客户金额,供应商数量,供应商金额
+Map<String,int[]> dup=new LinkedHashMap<>(); // 地区|客户/供应商|联系人|产品 -> 条数,总数量,总金额
+Map<String,int[]> totals=new LinkedHashMap<>(); // 地区 -> 客户总数,供应商总数
+StringBuilder detail=new StringBuilder();
+StringBuilder problems=new StringBuilder();
+for(String type:new String[]{"customer","supplier"}){
+String side=type.equals("customer")?"客户":"供应商";
+for(int i=0;i<store.contacts().length();i++){JSONObject c=store.contacts().optJSONObject(i);
+if(c==null||!c.optString("type").equals(type))continue;
+String cid=c.optString("id");StringBuilder cDetail=new StringBuilder();
+for(int j=0;j<store.bills().length();j++){JSONObject b=store.bills().optJSONObject(j);
+if(b==null||!b.optString("contactId").equals(cid)||!b.optString("date").equals(date)
+||b.optBoolean("void"))continue;
+String region=b.optString("region");
+int[] tt=totals.get(region);if(tt==null){tt=new int[2];totals.put(region,tt);}
+tt[type.equals("customer")?0:1]+=store.billTotal(b);
+JSONArray items=b.optJSONArray("items");
+if(items!=null)for(int k=0;k<items.length();k++){JSONObject it=items.optJSONObject(k);
+if(it==null)continue;
+cDetail.append(" - [").append(regionName(region)).append("] ")
+.append(it.optString("name"))
+.append(" 计算 ").append(itemCalcText(it,region))
+.append(" 金额 ¥").append(store.effectiveAmount(it,region)).append("\n");
+if(!it.optString("problem").isEmpty())
+problems.append(side).append(" ").append(displayName(c)).append("[")
+.append(regionName(region)).append("]「").append(it.optString("name"))
+.append("」").append(it.optString("problem")).append("\n");
+for(String[] ln:expandItemLines(it,region)){
+int unit=Integer.parseInt(ln[1]),qty=Integer.parseInt(ln[2]),amt=Integer.parseInt(ln[3]);
+String key=region+"\u0001"+ln[0]+"\u0001"+unit;
+int[] a=agg.get(key);if(a==null){a=new int[4];agg.put(key,a);}
+if(type.equals("customer")){a[0]+=qty;a[1]+=amt;}else{a[2]+=qty;a[3]+=amt;}
+String dk=region+"\u0001"+side+"\u0001"+displayName(c)+"\u0001"+ln[0];
+int[] d=dup.get(dk);if(d==null){d=new int[3];dup.put(dk,d);}
+d[0]++;d[1]+=qty;d[2]+=amt;
+}
+}
+JSONArray issues=b.optJSONArray("issues");
+if(issues!=null)for(int k=0;k<issues.length();k++){JSONObject is=issues.optJSONObject(k);
+if(is!=null)problems.append(side).append(" ").append(displayName(c)).append("[")
+.append(regionName(region)).append("] 未计入：").append(is.optString("reason")).append("\n");}
+}
+if(cDetail.length()>0)
+detail.append(side).append(" ").append(displayName(c)).append("\n").append(cDetail);
+}
+}
+StringBuilder sb=new StringBuilder();
+sb.append("记账日期：").append(date).append("（").append(dateLabel(date)).append("）\n");
+JSONObject spHk=store.product(store.specialProductId("hk"));
+JSONObject spMo=store.product(store.specialProductId("mo"));
+sb.append("独特产品设置：香港「").append(spHk==null?"无":spHk.optString("name"))
+.append("」、澳门「").append(spMo==null?"无":spMo.optString("name"))
+.append("」，共用数量 ").append(store.specialQty())
+.append("（只乘账单地区对应的独特产品，含套餐里对上的那个；其余产品数量为1）\n");
+int allCust=0,allSupp=0;
+for(String region:new String[]{"hk","mo",""}){
+int[] tt=totals.get(region);
+if(tt==null&&!region.isEmpty())tt=new int[2];
+if(tt==null)continue;
+allCust+=tt[0];allSupp+=tt[1];
+sb.append(regionName(region)).append("：客户总数 ¥").append(tt[0])
+.append("，供应商总数 ¥").append(tt[1])
+.append("，差值（客户-供应商）¥").append(tt[0]-tt[1]).append("\n");
+}
+sb.append("全部合计：客户 ¥").append(allCust).append("，供应商 ¥").append(allSupp)
+.append("，差值 ¥").append(allCust-allSupp).append("\n");
+for(String region:new String[]{"hk","mo",""}){
+List<String> keys=new ArrayList<>();
+for(String key:agg.keySet())if(key.startsWith(region+"\u0001"))keys.add(key);
+if(keys.isEmpty()&&region.isEmpty())continue;
+Collections.sort(keys);
+sb.append("\n按「产品+单价」汇总（数量差=客户数量-供应商数量，金额差同理）：\n");
+if(keys.isEmpty())sb.append("（暂无账单）\n");
+for(String key:keys){int[] a=agg.get(key);String[] parts=key.split("\u0001");
+sb.append(parts[1]).append(" 单价¥").append(parts[2])
+.append(" | 客户 数量").append(a[0]).append(" 金额¥").append(a[1])
+.append(" | 供应商 数量").append(a[2]).append(" 金额¥").append(a[3])
+.append(" | 数量差").append(a[0]-a[2]).append(" 金额差¥").append(a[1]-a[3]);
+if(a[0]!=a[2]||a[1]!=a[3])sb.append(" ←有差异");
+sb.append("\n");
+}
+}
+sb.append("\n同一个人同一个产品出现多次/多个（条数>1 或总数量>1）：\n");
+boolean anyDup=false;
+for(Map.Entry<String,int[]> e:dup.entrySet()){int[] d=e.getValue();
+if(d[0]>1||d[1]>1){anyDup=true;String[] parts=e.getKey().split("\u0001");
+sb.append("[").append(regionName(parts[0])).append("] ").append(parts[1]).append(" ")
+.append(parts[2]).append("「").append(parts[3]).append("」").append(d[0])
+.append("条 总数量").append(d[1]).append(" 总金额¥").append(d[2]).append("\n");}}
+if(!anyDup)sb.append("（无）\n");
+sb.append("\n待核对/未计入：\n").append(problems.length()==0?"（无）\n":problems.toString());
+sb.append("\n明细：\n");
+String det=detail.length()==0?"（当天暂无账单）\n":detail.toString();
+if(det.length()>12000)det=det.substring(0,12000)+"\n（明细过长已截断，汇总数据完整）\n";
+sb.append(det);
+return sb.toString();
+}
+ String aiSystemPrompt(){
+        return "你是记账对账与分析助手。只能依据下面程序算好的账单数据回答，不要编造，"
+            +"不要重新估算总数，引用数字必须与数据一致；数据里没有的就说没有。"
+            +"金额为整数元；数量可能为负数（独特产品设置）。套餐已按内含具体产品展开汇总。"
+            +"对账标准：分地区对，香港客户对香港供应商、澳门客户对澳门供应商，产品、单价、数量完全对应，"
++"每个地区差值（客户总数-供应商总数）都为0；未标记地区的账单独指出，提醒补标记。"
+            +"回答用中文，用Markdown格式：结论用二级标题，重点加粗，差异和明细用Markdown表格，"
+            +"提醒用列表，结构清晰但不要啰嗦。用户发图片时结合图片内容和账单数据一起看，"
+            +"图片里的数字要和账单数据核对，不一致就指出。\n\n"
+            +ledgerDataText();
+    }
+    void sendAi(String text){
+        String t=text.trim();
+        String image=aiPendingImage;
+        if((t.isEmpty()&&image==null)||aiBusy)return;
+        if(t.isEmpty())t="请看这张图片，结合今天的账单数据帮我核对分析。";
+        aiMsgs.add(new String[]{"user",t,image==null?"":image});
+        aiDraft="";aiPendingImage=null;
+        JSONObject st=store.settings();
+        String base=st.optString("baseUrl"),key=st.optString("apiKey"),model=st.optString("model");
+        if(model.isEmpty()||base.isEmpty()){
+            aiMsgs.add(new String[]{"assistant","还没有设置大模型，请到「设置 → 大模型」填写接口地址、模型名和 API Key 后再来。"});
+            showAiChat(aiFrom);return;
+        }
+        JSONArray ms=new JSONArray();
+        try{
+            JSONObject sys=new JSONObject();sys.put("role","system");sys.put("content",aiSystemPrompt());ms.put(sys);
+            int start=Math.max(0,aiMsgs.size()-20);
+            int lastImage=-1;
+            for(int i=start;i<aiMsgs.size();i++)
+                if(aiMsgs.get(i).length>2&&!aiMsgs.get(i)[2].isEmpty())lastImage=i;
+            for(int i=start;i<aiMsgs.size();i++){JSONObject m=new JSONObject();
+                m.put("role",aiMsgs.get(i)[0]);
+                String img=aiMsgs.get(i).length>2?aiMsgs.get(i)[2]:"";
+                if(i==lastImage&&!img.isEmpty()){
+                    String b64=imageB64(img);
+                    if(!b64.isEmpty()){
+                        JSONArray parts=new JSONArray();
+                        JSONObject tp=new JSONObject();tp.put("type","text");
+                        tp.put("text",aiMsgs.get(i)[1]);parts.put(tp);
+                        JSONObject ip=new JSONObject();ip.put("type","image_url");
+                        JSONObject iu=new JSONObject();
+                        iu.put("url","data:image/jpeg;base64,"+b64);
+                        ip.put("image_url",iu);parts.put(ip);
+                        m.put("content",parts);
+                    }else m.put("content",aiMsgs.get(i)[1]);
+                }else if(!img.isEmpty())
+                    m.put("content","[图片] "+aiMsgs.get(i)[1]);
+                else m.put("content",aiMsgs.get(i)[1]);
+                ms.put(m);}
+        }catch(Exception ignored){}
+        String[] placeholder={"assistant",""};
+        aiMsgs.add(placeholder);
+        aiBusy=true;aiLastRender=0;showAiChat(aiFrom);
+        Ai.chatStream(base,key,model,ms,new Ai.StreamCb(){
+            public void onDelta(String accumulated){
+                placeholder[1]=accumulated;
+                long now=System.currentTimeMillis();
+                if(now-aiLastRender<90)return;
+                aiLastRender=now;
+                runOnUiThread(()->{
+                    if(aiStreamBubble!=null&&aiFrom!=null){
+                        renderMarkdownInto(aiStreamBubble,accumulated+" ▍");
+                        if(aiScroll!=null)aiScroll.post(()->aiScroll.fullScroll(View.FOCUS_DOWN));
+                    }});
+            }
+            public void ok(String full){runOnUiThread(()->{aiBusy=false;placeholder[1]=full;
+                if(aiFrom!=null)showAiChat(aiFrom);});}
+            public void err(String msg){runOnUiThread(()->{aiBusy=false;
+                placeholder[1]=(placeholder[1].trim().isEmpty()?"":placeholder[1]+"\n\n")
+                    +"**请求失败：**"+msg+"\n\n请检查「设置 → 大模型」的地址、模型和 API Key 后重试。"
+                    +(image!=null?"\n\n带图片提问需要模型支持看图（多模态），不支持的模型会报错，可在设置里换支持图片的模型。":"");
+                if(aiFrom!=null)showAiChat(aiFrom);});}
+        });
+    }
+    View aiBubble(String role,String text){return aiBubble(role,text,"");}
+    View aiBubble(String role,String text,String image){
+        boolean mine=role.equals("user");
+        LinearLayout wrap=row();wrap.setGravity(mine?Gravity.END:Gravity.START);
+        wrap.setPadding(dp(12),dp(5),dp(12),dp(5));
+        if(mine){
+            LinearLayout content=col();content.setGravity(Gravity.END);
+            if(image!=null&&!image.isEmpty()){
+                Bitmap bm=decodeThumb(image,540);
+                if(bm!=null){ImageView iv=new ImageView(this);iv.setImageBitmap(bm);
+                    int w=Math.min((int)(screenW()*0.62f),dp(220));
+                    int h=(int)(w*(float)bm.getHeight()/Math.max(1,bm.getWidth()));
+                    iv.setLayoutParams(new LinearLayout.LayoutParams(w,Math.min(h,dp(300))));
+                    iv.setScaleType(ImageView.ScaleType.CENTER_CROP);roundClip(iv,8);
+                    content.addView(iv);}
+            }
+            TextView t=tv(text,15,DARK);t.setTextIsSelectable(true);
+            t.setBackground(round(BUBBLE,8));
+            t.setPadding(dp(12),dp(10),dp(12),dp(10));t.setElevation(dp(1));
+            t.setMaxWidth((int)(screenW()*0.82f));
+            LinearLayout.LayoutParams tlp=new LinearLayout.LayoutParams(-2,-2);
+            if(image!=null&&!image.isEmpty())tlp.topMargin=dp(6);
+            content.addView(t,tlp);
+            wrap.addView(content);
+        }else{
+            LinearLayout bubble=col();
+            bubble.setBackground(round(Color.WHITE,8));
+            bubble.setPadding(dp(12),dp(10),dp(12),dp(10));bubble.setElevation(dp(1));
+            bubble.setLayoutParams(new LinearLayout.LayoutParams(
+                (int)(screenW()*0.88f),-2));
+            renderMarkdownInto(bubble,text);
+            wrap.addView(bubble);
+        }
+        return wrap;
+    }
+    // ---------- Markdown 渲染（标题/加粗/斜体/代码/列表/引用/表格/链接） ----------
+    TextView mdText(CharSequence text,float size,int color,boolean bold){
+        TextView t=bold?tvb("",size,color):tv("",size,color);
+        t.setText(text);t.setTextIsSelectable(true);
+        t.setLineSpacing(0,1.18f);
+        return t;
+    }
+    void mdAddBlock(LinearLayout box,View v){
+        LinearLayout.LayoutParams lp=new LinearLayout.LayoutParams(-1,-2);
+        if(box.getChildCount()>0)lp.topMargin=dp(7);
+        box.addView(v,lp);
+    }
+    void appendStyled(SpannableStringBuilder sb,String text,Object... spans){
+        int start=sb.length();sb.append(text);
+        for(Object span:spans)
+            sb.setSpan(span,start,sb.length(),Spanned.SPAN_EXCLUSIVE_EXCLUSIVE);
+    }
+    CharSequence inlineMd(String s){
+        SpannableStringBuilder sb=new SpannableStringBuilder();
+        int i=0;
+        while(i<s.length()){
+            if(s.startsWith("**",i)||s.startsWith("__",i)){
+                String mark=s.substring(i,i+2);int end=s.indexOf(mark,i+2);
+                if(end>i+2){appendStyled(sb,s.substring(i+2,end),
+                    new StyleSpan(Typeface.BOLD));i=end+2;continue;}
+            }
+            if(s.startsWith("~~",i)){
+                int end=s.indexOf("~~",i+2);
+                if(end>i+2){appendStyled(sb,s.substring(i+2,end),
+                    new StrikethroughSpan());i=end+2;continue;}
+            }
+            char ch=s.charAt(i);
+            if(ch=='`'){
+                int end=s.indexOf('`',i+1);
+                if(end>i+1){appendStyled(sb,s.substring(i+1,end),
+                    new TypefaceSpan("monospace"),
+                    new BackgroundColorSpan(0xFFF0F0F0),
+                    new ForegroundColorSpan(0xFFB03060));i=end+1;continue;}
+            }
+            if(ch=='*'||ch=='_'){
+                int end=s.indexOf(ch,i+1);
+                if(end>i+1){appendStyled(sb,s.substring(i+1,end),
+                    new StyleSpan(Typeface.ITALIC));i=end+1;continue;}
+            }
+            if(ch=='['){
+                int mid=s.indexOf("](",i+1);
+                int end=mid<0?-1:s.indexOf(')',mid+2);
+                if(mid>i+1&&end>mid+2){appendStyled(sb,s.substring(i+1,mid),
+                    new ForegroundColorSpan(0xFF576B95),new UnderlineSpan());
+                    i=end+1;continue;}
+            }
+            sb.append(ch);i++;
+        }
+        return sb;
+    }
+    List<String> splitTableRow(String line){
+        String t=line.trim();
+        if(t.startsWith("|"))t=t.substring(1);
+        if(t.endsWith("|"))t=t.substring(0,t.length()-1);
+        List<String> cells=new ArrayList<>();
+        for(String c:t.split("\\|",-1))cells.add(c.trim());
+        return cells;
+    }
+    boolean isTableSep(String line){
+        String t=line.trim();
+        return t.contains("-")&&t.matches("[|:\\-\\s]+");
+    }
+    boolean isMdBlockStart(String line){
+        String t=line.trim();
+        return t.startsWith("#")||t.startsWith("```")||t.startsWith(">")
+            ||t.matches("([-*+]|\\d+[.)])\\s+.*")
+            ||t.matches("(-{3,}|\\*{3,}|_{3,})");
+    }
+    void renderMarkdownInto(LinearLayout box,String md){
+        box.removeAllViews();
+        if(md==null||md.trim().isEmpty()){
+            box.addView(mdText("思考中…",15,GRAY2,false));return;
+        }
+        String[] lines=md.split("\n",-1);
+        int i=0;
+        while(i<lines.length){
+            String line=lines[i],t=line.trim();
+            if(t.isEmpty()){i++;continue;}
+            if(t.startsWith("```")){
+                StringBuilder code=new StringBuilder();i++;
+                while(i<lines.length&&!lines[i].trim().startsWith("```")){
+                    if(code.length()>0)code.append("\n");
+                    code.append(lines[i]);i++;
+                }
+                if(i<lines.length)i++;
+                TextView cv=mdText(code.toString(),13,DARK,false);
+                cv.setTypeface(Typeface.MONOSPACE);
+                cv.setBackground(round(0xFFF5F5F5,6));
+                cv.setPadding(dp(10),dp(8),dp(10),dp(8));
+                mdAddBlock(box,cv);continue;
+            }
+            if(t.contains("|")&&i+1<lines.length&&isTableSep(lines[i+1])){
+                List<String> header=splitTableRow(line);
+                List<List<String>> rows=new ArrayList<>();
+                i+=2;
+                while(i<lines.length&&lines[i].trim().contains("|")
+                        &&!lines[i].trim().isEmpty()){
+                    rows.add(splitTableRow(lines[i]));i++;
+                }
+                LinearLayout table=col();
+                table.setBackground(round(0xFFF8FAF8,6));
+                table.setPadding(dp(4),dp(4),dp(4),dp(4));
+                int cols=header.size();
+                float cellSize=cols>5?11:13;
+                LinearLayout hr=row();
+                for(String cell:header){
+                    TextView c=mdText(inlineMd(cell),cellSize,DARKGREEN,true);
+                    c.setBackground(round(LIGHTGREEN,4));
+                    c.setPadding(dp(6),dp(5),dp(6),dp(5));
+                    LinearLayout.LayoutParams clp=new LinearLayout.LayoutParams(0,-2,1);
+                    clp.leftMargin=dp(2);clp.rightMargin=dp(2);
+                    hr.addView(c,clp);
+                }
+                table.addView(hr);
+                for(List<String> r:rows){
+                    table.addView(hline(LINE2,4));
+                    LinearLayout tr=row();
+                    for(int c=0;c<cols;c++){
+                        String cell=c<r.size()?r.get(c):"";
+                        TextView cv=mdText(inlineMd(cell),cellSize,DARK,false);
+                        cv.setPadding(dp(6),dp(5),dp(6),dp(5));
+                        LinearLayout.LayoutParams clp=new LinearLayout.LayoutParams(0,-2,1);
+                        clp.leftMargin=dp(2);clp.rightMargin=dp(2);
+                        tr.addView(cv,clp);
+                    }
+                    table.addView(tr);
+                }
+                mdAddBlock(box,table);continue;
+            }
+            if(t.matches("#{1,6}\\s+.*")){
+                int level=0;while(level<t.length()&&t.charAt(level)=='#')level++;
+                float size=level==1?19:level==2?17:level==3?16:15;
+                mdAddBlock(box,mdText(inlineMd(t.substring(level).trim()),
+                    size,level<=2?DARKGREEN:DARK,true));
+                i++;continue;
+            }
+            if(t.matches("(-{3,}|\\*{3,}|_{3,})")){
+                mdAddBlock(box,hline(LINE,0));i++;continue;
+            }
+            if(t.startsWith(">")){
+                LinearLayout qr=row();
+                View bar=new View(this);bar.setBackgroundColor(GREEN);
+                bar.setLayoutParams(new LinearLayout.LayoutParams(dp(3),-1));
+                qr.addView(bar);
+                TextView qt=mdText(inlineMd(t.substring(1).trim()),14,GRAY2,false);
+                qt.setPadding(dp(10),dp(2),0,dp(2));
+                qr.addView(qt,new LinearLayout.LayoutParams(0,-2,1));
+                mdAddBlock(box,qr);i++;continue;
+            }
+            java.util.regex.Matcher lm=java.util.regex.Pattern
+                .compile("^(\\s*)([-*+]|\\d+[.)])\\s+(.*)$").matcher(line);
+            if(lm.matches()){
+                int indent=lm.group(1).length()/2;
+                String marker=lm.group(2),content=lm.group(3);
+                if(content.startsWith("[ ] "))content="☐ "+content.substring(4);
+                else if(content.startsWith("[x] ")||content.startsWith("[X] "))
+                    content="☑ "+content.substring(4);
+                LinearLayout lr=row();
+                TextView bullet=mdText(marker.matches("\\d+[.)]")?marker:"•",15,DARKGREEN,true);
+                bullet.setGravity(Gravity.END);
+                bullet.setLayoutParams(new LinearLayout.LayoutParams(dp(22+indent*16),-2));
+                lr.addView(bullet);
+                TextView ct=mdText(inlineMd(content),15,DARK,false);
+                ct.setPadding(dp(7),0,0,0);
+                lr.addView(ct,new LinearLayout.LayoutParams(0,-2,1));
+                mdAddBlock(box,lr);i++;continue;
+            }
+            StringBuilder para=new StringBuilder(t);i++;
+            while(i<lines.length&&!lines[i].trim().isEmpty()
+                    &&!isMdBlockStart(lines[i])
+                    &&!(lines[i].trim().contains("|")&&i+1<lines.length
+                        &&isTableSep(lines[i+1]))){
+                para.append("\n").append(lines[i].trim());i++;
+            }
+            mdAddBlock(box,mdText(inlineMd(para.toString()),15,DARK,false));
+        }
+    }
+    void showAiImageSheet(){
+        LinearLayout sheet=col();sheet.setBackground(roundTop(NAVBG,16));
+        sheet.setPadding(dp(12),dp(12),dp(12),dp(20));
+        Dialog[] holder=new Dialog[1];
+        String[][] opts={{"相册","从相册选图片"},{"拍照","拍一张发给 AI"}};
+        for(int i=0;i<opts.length;i++){final int idx=i;
+            TextView item=tvb(opts[i][0],16,DARK);item.setGravity(Gravity.CENTER);
+            item.setBackground(pressBg(Color.WHITE,PAGEBG,12));
+            item.setPadding(0,dp(15),0,dp(15));
+            LinearLayout.LayoutParams ilp=new LinearLayout.LayoutParams(-1,-2);
+            if(i>0)ilp.topMargin=dp(8);
+            item.setOnClickListener(v->{holder[0].dismiss();
+                if(idx==0){Intent it=new Intent(Intent.ACTION_GET_CONTENT);
+                    it.setType("image/*");startActivityForResult(it,1006);}
+                else launchCamera(1007);});
+            sheet.addView(item,ilp);
+        }
+        TextView cancel=tv("取消",16,DARK);cancel.setGravity(Gravity.CENTER);
+        cancel.setBackground(pressBg(Color.WHITE,PAGEBG,12));cancel.setPadding(0,dp(15),0,dp(15));
+        LinearLayout.LayoutParams clp=new LinearLayout.LayoutParams(-1,-2);clp.topMargin=dp(8);
+        cancel.setOnClickListener(v->holder[0].dismiss());
+        sheet.addView(cancel,clp);
+        holder[0]=bottomSheet(sheet);
+    }
+    void showAiChat(String from){
+        aiFrom=from==null?"ledger":from;
+        LinearLayout root=col();root.setBackgroundColor(CHATBG);
+        root.addView(subBar("AI 聊天",()->{String f=aiFrom;aiFrom=null;
+            if(f!=null&&f.equals("settings"))showSettings();else showLedger();},null));
+        TextView sub=tv(dateLabel(store.date())+" 的总账 · 可对账、分析，数据每次发送时按最新账单计算",12,GRAY);
+        sub.setGravity(Gravity.CENTER);sub.setPadding(dp(12),0,dp(12),dp(8));root.addView(sub);
+        LinearLayout chips=row();chips.setPadding(dp(12),0,dp(12),dp(8));
+        String[][] acts={
+            {"对账","请分地区对一下今天的总账：香港客户对香港供应商、澳门客户对澳门供应商，产品、价格、数量要完全对应，每个地区差值应为0。"
+                +"先分别给结论（香港、澳门是否对平、差值多少），不对的话逐项指出哪里有差异：哪个地区、哪个产品、哪边多或少、"
+                +"数量差和金额差各多少，并指出可能出在哪笔账、该去核对什么。未标记地区的账也提醒我。"},
+            {"分析账单","请分析今天的账单：整体情况、香港和澳门各自情况、客户和供应商分布、产品分布；"
+                +"特别提醒同一个客户同一个产品买了多个或多次的情况（客户、产品、条数、总数量、总金额）；"
+                +"再指出价格不一致、待核对等异常，最后给简短建议。"}};
+        for(String[] a:acts){
+            TextView chip=tvb(a[0],14,DARKGREEN);chip.setGravity(Gravity.CENTER);
+            chip.setBackground(pressBg(Color.WHITE,LIGHTGREEN,16));
+            chip.setPadding(dp(18),dp(8),dp(18),dp(8));chip.setElevation(dp(1));
+            LinearLayout.LayoutParams clp=new LinearLayout.LayoutParams(-2,-2);clp.rightMargin=dp(10);
+            chip.setOnClickListener(v->sendAi(a[1]));
+            chips.addView(chip,clp);
+        }
+        TextView clear=tv("清空对话",13,GRAY);clear.setPadding(dp(8),dp(8),dp(8),dp(8));
+        clear.setOnClickListener(v->{if(!aiBusy){aiMsgs.clear();aiPendingImage=null;showAiChat(aiFrom);}});
+        chips.addView(clear);
+        root.addView(chips);
+        LinearLayout list=col();list.setPadding(0,dp(4),0,dp(10));
+        if(aiMsgs.isEmpty())
+            list.addView(aiBubble("assistant","我可以帮你对今天的总账，或者分析账单情况。\n\n"
+                +"- 点上面 **「对账」**：香港对香港、澳门对澳门，看产品、价格、数量是否完全对应，差值是否为 0\n"
+                +"- 点 **「分析账单」**：看地区分布，以及同客户同产品买多个的提醒\n\n"
+                +"也可以直接打字问我，回复会**流式输出**。"));
+        aiStreamBubble=null;
+        for(int idx=0;idx<aiMsgs.size();idx++){
+            String[] m=aiMsgs.get(idx);
+            View bubble=aiBubble(m[0],m[1],m.length>2?m[2]:"");
+            list.addView(bubble);
+            if(aiBusy&&idx==aiMsgs.size()-1&&m[0].equals("assistant")){
+                LinearLayout wrap=(LinearLayout)bubble;
+                aiStreamBubble=(LinearLayout)wrap.getChildAt(0);
+            }
+        }
+        ScrollView sv=scroll(list);aiScroll=sv;root.addView(sv);
+        sv.post(()->sv.fullScroll(View.FOCUS_DOWN));
+        LinearLayout bar=col();bar.setBackgroundColor(NAVBG);
+        bar.addView(hline(0xFFDCDCDC,0));
+        if(aiPendingImage!=null){
+            LinearLayout preview=row();preview.setPadding(dp(12),dp(8),dp(12),0);
+            Bitmap bm=decodeThumb(aiPendingImage,300);
+            if(bm!=null){ImageView iv=new ImageView(this);iv.setImageBitmap(bm);
+                iv.setLayoutParams(new LinearLayout.LayoutParams(dp(56),dp(56)));
+                iv.setScaleType(ImageView.ScaleType.CENTER_CROP);roundClip(iv,8);
+                preview.addView(iv);}
+            TextView tip=tv("已选图片，点发送发给 AI",13,GRAY2);
+            tip.setPadding(dp(10),0,0,0);
+            preview.addView(tip,new LinearLayout.LayoutParams(0,-2,1));
+            TextView remove=tvb("✕",16,RED);remove.setPadding(dp(10),dp(6),dp(4),dp(6));
+            remove.setOnClickListener(v->{aiPendingImage=null;showAiChat(aiFrom);});
+            preview.addView(remove);
+            bar.addView(preview);
+        }
+        LinearLayout in=row();in.setPadding(dp(8),dp(8),dp(8),dp(8));
+        FrameLayout imgBtn=new FrameLayout(this);
+        imgBtn.setBackground(roundStroke(Color.TRANSPARENT,20,0xFF888888));
+        LinearLayout.LayoutParams ibp=new LinearLayout.LayoutParams(dp(40),dp(40));
+        ibp.rightMargin=dp(8);imgBtn.setLayoutParams(ibp);
+        imgBtn.addView(new IconView(11,0xFF555555,1.7f),
+            new FrameLayout.LayoutParams(dp(24),dp(24),Gravity.CENTER));
+        imgBtn.setOnClickListener(v->{if(!aiBusy)showAiImageSheet();});
+        in.addView(imgBtn);
+        EditText et=new EditText(this);
+        et.setHint(aiPendingImage!=null?"可补充说明，或直接发送":"问 AI，如 哪里对不上？");
+        et.setTextSize(16);et.setTextColor(DARK);et.setHintTextColor(WEAK);
+        et.setBackground(round(Color.WHITE,6));et.setPadding(dp(10),dp(9),dp(10),dp(9));
+        et.setMinHeight(dp(40));et.setMaxHeight(dp(112));et.setMaxLines(5);
+        et.setText(aiDraft);et.setSelection(aiDraft.length());
+        et.setLayoutParams(new LinearLayout.LayoutParams(0,-2,1));
+        et.addTextChangedListener(new TextWatcher(){
+            public void afterTextChanged(Editable s){aiDraft=s.toString();}
+            public void beforeTextChanged(CharSequence s,int a,int b,int c){}
+            public void onTextChanged(CharSequence s,int a,int b,int c){}});
+        in.addView(et);
+        TextView send=tvb(aiBusy?"…":"发送",15,Color.WHITE);send.setGravity(Gravity.CENTER);
+        send.setBackground(pressBg(aiBusy?WEAK:GREEN,0xFF06AD56,6));
+        send.setPadding(dp(18),0,dp(18),0);
+        LinearLayout.LayoutParams slp=new LinearLayout.LayoutParams(-2,dp(40));slp.leftMargin=dp(8);
+        send.setLayoutParams(slp);
+        send.setOnClickListener(v->sendAi(et.getText().toString()));
+        in.addView(send);
+        bar.addView(in);
+        bar.setOnApplyWindowInsetsListener((v,insets)->{
+            in.setPadding(dp(8),dp(8),dp(8),dp(8)+insets.getSystemWindowInsetBottom());
+            return insets;});
+        root.addView(bar);
+        show(root);
+    }
     // ---------- products ----------
     String productQuery="";
     void showProducts(){
         LinearLayout root=col();root.setBackgroundColor(PAGEBG);
         root.addView(subBar("产品设置",this::showSettings,()->editProduct(null)));
         LinearLayout body=col();body.setPadding(dp(12),dp(4),dp(12),dp(16));
-        TextView desc=tv("账上只能出现这里设置好的产品，价格从聊天报价里取。套餐也算一个产品，记一条整套价。",13,GRAY2);
+        TextView desc=tv("账上只能出现这里设置好的产品，价格从聊天报价里取。套餐报价是套餐内每个产品的价格，总价按包含数量算：如汽车含轮子、方向盘 2 个产品，发「汽车35」记 2*35=70，展开可看每个产品 35。套餐内价格与单独记该产品的价格互不影响。",13,GRAY2);
         desc.setPadding(dp(4),dp(4),dp(4),dp(10));body.addView(desc);
         EditText search=input("搜索产品");search.setBackground(round(Color.WHITE,8));
         search.setTextSize(15);search.setMinHeight(dp(38));
@@ -1843,7 +2766,11 @@ public class MainActivity extends Activity {
                 try{p.put("includes",ni);}catch(Exception ignored){}}
             arr.put(p);
         }
-        try{store.root.put("products",arr);}catch(Exception ignored){}
+        try{store.root.put("products",arr);
+            if(id.equals(store.specialProductId("")))store.settings().put("specialProductId","");
+            if(id.equals(store.specialProductId("hk")))store.settings().put("specialProductIdHk","");
+            if(id.equals(store.specialProductId("mo")))store.settings().put("specialProductIdMo","");
+        }catch(Exception ignored){}
         store.save();
     }
     void editProduct(String id){
@@ -1938,7 +2865,18 @@ public class MainActivity extends Activity {
             try{
                 JSONObject p=exist;
                 if(p==null){p=new JSONObject();p.put("id",Store.uid());store.products().put(p);}
+                String oldName=p.optString("name");
                 p.put("name",n);p.put("kind",isPkg[0]?"package":"single");
+                if(!oldName.isEmpty()&&!oldName.equals(n)){
+                    // 改名同步到已记账单，独特产品/套餐展开才能继续对上
+                    for(int i=0;i<store.bills().length();i++){JSONObject b=store.bills().optJSONObject(i);
+                        JSONArray its=b==null?null:b.optJSONArray("items");if(its==null)continue;
+                        for(int j=0;j<its.length();j++){JSONObject it=its.optJSONObject(j);if(it==null)continue;
+                            if(oldName.equals(it.optString("name")))it.put("name",n);
+                            JSONArray snap=it.optJSONArray("includes");
+                            if(snap!=null)for(int x=0;x<snap.length();x++){JSONObject o=snap.optJSONObject(x);
+                                if(o!=null&&oldName.equals(o.optString("name")))o.put("name",n);}}}
+                }
                 JSONArray inc=new JSONArray();for(String cid:chosen)inc.put(cid);
                 p.put("includes",inc);
             }catch(Exception ignored){}

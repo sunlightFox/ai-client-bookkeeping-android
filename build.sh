@@ -9,7 +9,7 @@ rm -rf build && mkdir -p build/classes build/dex
 "$JAVA_HOME/bin/javac" -encoding UTF-8 -source 8 -target 8 -cp "$AJAR" -d build/classes $(find app/src -name '*.java')
 "$BT/d8" --release --lib "$AJAR" --output build/dex $(find build/classes -name '*.class')
 "$BT/aapt2" link -o build/unsigned.apk -I "$AJAR" --manifest app/AndroidManifest.xml \
-  --min-sdk-version 26 --target-sdk-version 34 --version-code 4 --version-name 1.3
+  --min-sdk-version 26 --target-sdk-version 34 --version-code 17 --version-name 2.6
 cd build/dex && zip -q ../unsigned.apk classes.dex && cd ../..
 "$BT/zipalign" -f 4 build/unsigned.apk build/aligned.apk
 if [ ! -f debug.keystore ]; then
